@@ -64,6 +64,11 @@ function edge(    received, accepted, closed, key) {
 }
 
 BEGIN {
+    if (expected_posted == "") expected_posted = 10
+    if (expected_handed == "") expected_handed = 10
+    if (min_stalled == "") min_stalled = 5
+    if (min_exchange == "") min_exchange = 1
+    if (expected_peak == "") expected_peak = 4
     split("clk rst request_ready request_valid request_op request_tag request_bay invoice_valid invoice_ready invoice_data", wanted, " ")
     for (i in wanted)
         names[wanted[i]] = 1
@@ -98,8 +103,18 @@ END {
         if (!(name in seen))
             fail("missing signal " name)
     edge()
-    if (head != tail || posted != 10 || handed != 10 || stalled < 5 || exchange < 1 || peak != 4)
-        fail("expected transitions or packet counts were missing")
+    if (head != tail)
+        fail("unbalanced invoice queue at end of capture")
+    if (expected_posted >= 0 && posted != expected_posted)
+        fail("posted voucher count mismatch: " posted)
+    if (expected_handed >= 0 && handed != expected_handed)
+        fail("handed voucher count mismatch: " handed)
+    if (stalled < min_stalled)
+        fail("close did not stall as expected")
+    if (exchange < min_exchange)
+        fail("same-edge exchange was not observed")
+    if (expected_peak >= 0 && peak != expected_peak)
+        fail("queue high water mismatch: " peak)
     printf "VCD bus evidence: edges=%d posted=%d handed=%d stalled_close=%d exchange=%d high_water=%d\n", \
            edges, posted, handed, stalled, exchange, peak
 }

@@ -17,6 +17,15 @@ module decision_bus (
     input wire [4:0] instrument_status,
     input wire [4:0] sample_status,
     input wire [4:0] resync_status,
+    input wire [4:0] swap_status,
+    input wire [23:0] swap_units,
+    input wire [7:0] swap_gap,
+    input wire swap_wrap,
+    input wire swap_credit,
+    input wire swap_start_role,
+    input wire exchange_complete,
+    input wire exchange_pending,
+    input wire exchange_conflict,
     input wire [4:0] clear_status,
     input wire [4:0] event_read_status,
     input wire [115:0] event_record,
@@ -29,13 +38,16 @@ module decision_bus (
     input wire seeded,
     input wire held,
     input wire partial,
-    input wire [31:0] units,
+    input wire cancel_blocked,
     input wire [159:0] invoice_record,
     input wire [159:0] session_view,
     input wire [159:0] meter_view,
     input wire [159:0] charge_view,
     input wire [159:0] totals_view,
     input wire [159:0] account_view,
+    input wire [159:0] leg0_view,
+    input wire [159:0] leg1_view,
+    input wire [159:0] exchange_view,
     output reg [4:0] decision,
     output reg [159:0] answer,
     output reg changes,
@@ -78,6 +90,30 @@ module decision_bus (
                         answer[57:56] = bay;
                     end
                 end
+                `OP_SWAP: begin
+                    changes = 1'b1;
+                    if (instrument_status != `ST_OK) begin
+                        decision = instrument_status;
+                    end else begin
+                        decision = swap_status;
+                    end
+                    // Echo the submitted endpoint and the exchange state that
+                    // results from it.  A rejected endpoint still reports the
+                    // disputed exchange, but confirms no energy.  The
+                    // increment is never the raw difference between the two
+                    // instruments.
+                    answer[23:0] = request_data[23:0];
+                    answer[31:24] = request_data[31:24];
+                    answer[47:32] = request_data[47:32];
+                    answer[48] = swap_start_role;
+                    answer[49] = decision == `ST_OK && swap_credit;
+                    answer[73:50] = decision == `ST_OK ? swap_units : 24'b0;
+                    answer[81:74] = decision == `ST_OK ? swap_gap : 8'b0;
+                    answer[82] = decision == `ST_OK && swap_wrap;
+                    answer[83] = exchange_pending;
+                    answer[84] = exchange_complete;
+                    answer[85] = exchange_conflict;
+                end
                 `OP_SAMPLE, `OP_RESYNC: begin
                     changes = 1'b1;
                     if (instrument_status != `ST_OK) begin
@@ -102,7 +138,7 @@ module decision_bus (
                     changes = 1'b1;
                     if (access_status != `ST_OK) begin
                         decision = access_status;
-                    end else if (cancelling && (held || partial || units != 0)) begin
+                    end else if (cancelling && cancel_blocked) begin
                         decision = `ST_CANCEL;
                     end else if (finishing && !seeded) begin
                         decision = `ST_UNSEEDED;
@@ -115,6 +151,20 @@ module decision_bus (
                 end
                 `OP_METER: begin
                     answer = meter_view;
+                    // Page 1 and 2 retain per-instrument evidence so a past
+                    // exchange can still be reconciled after checkout.  Page
+                    // 0 stays the live active-instrument view.
+                    if (request_data != 0) begin
+                        if (request_data == 64'd1) begin
+                            answer = leg0_view;
+                        end else if (request_data == 64'd2) begin
+                            answer = leg1_view;
+                        end else if (request_data == 64'd3) begin
+                            answer = exchange_view;
+                        end else begin
+                            decision = `ST_FORMAT;
+                        end
+                    end
                 end
                 `OP_CHARGE: begin
                     answer = charge_view;

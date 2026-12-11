@@ -1,5 +1,6 @@
 `ifndef LEDGER_CODES
 `define LEDGER_CODES
+`define OP_SWAP        4'd0
 `define OP_RATE_SET    4'd1
 `define OP_START       4'd2
 `define OP_SAMPLE      4'd3

@@ -49,13 +49,26 @@ module command_gate (
                 session_required = 1'b1;
                 body_ok = request_data[63:48] == 0 && request_data[47:32] != 0;
             end
+            `OP_SWAP: begin
+                // [23:0] counter, [31:24] sequence, [47:32] instrument,
+                // [48] 1 = replacement start reading, 0 = original final
+                // reading.  No other high bits are defined.
+                session_required = 1'b1;
+                body_ok = request_data[63:49] == 0 && request_data[47:32] != 0;
+            end
             `OP_FINISH, `OP_CANCEL: begin
                 session_required = 1'b1;
                 body_ok = request_data == 0;
             end
             `OP_SESSION, `OP_RATE_READ,
-            `OP_METER, `OP_CHARGE: begin
+            `OP_CHARGE: begin
                 body_ok = request_data == 0;
+            end
+            `OP_METER: begin
+                // Page 0 is the live instrument; pages 1 and 2 retain per-leg
+                // evidence; page 3 retains the exchange record.  The berth is
+                // selected by the request bay as before.
+                body_ok = request_data <= 3;
             end
             `OP_ACCOUNT: begin
                 body_ok = request_data <= 2;

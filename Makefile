@@ -14,15 +14,20 @@ test:
 	$(VVP) "$(OUT)/charge.vvp"
 	$(IVERILOG) -g2012 $(INC) -s ledger_tb -o "$(OUT)/ledger.vvp" $(RTL) tests/ledger_tb.sv
 	$(VVP) "$(OUT)/ledger.vvp"
+	$(IVERILOG) -g2012 $(INC) -s exchange_tb -o "$(OUT)/exchange.vvp" $(RTL) tests/exchange_tb.sv
+	$(VVP) "$(OUT)/exchange.vvp"
 
 acceptance:
 	mkdir -p "$(OUT)"
 	$(IVERILOG) -g2012 $(INC) -s ledger_tb -o "$(OUT)/ledger.vvp" $(RTL) tests/ledger_tb.sv
 	$(VVP) "$(OUT)/ledger.vvp" +vcd="$(OUT)/shore-ledger.vcd"
 	awk -f tools/check_wave.awk "$(OUT)/shore-ledger.vcd"
+	$(IVERILOG) -g2012 $(INC) -s exchange_tb -o "$(OUT)/exchange.vvp" $(RTL) tests/exchange_tb.sv
+	$(VVP) "$(OUT)/exchange.vvp" +vcd="$(OUT)/shore-exchange.vcd"
+	awk -v expected_posted=-1 -v expected_handed=-1 -v min_stalled=0 -v min_exchange=0 -v expected_peak=-1 \
+	    -f tools/check_wave.awk "$(OUT)/shore-exchange.vcd"
 
 synth:
 	mkdir -p "$(OUT)"
 	$(YOSYS) -Q -T -l "$(OUT)/synth.log" -p 'read_verilog $(INC) $(RTL); hierarchy -check -top shore_ledger; proc; select -assert-none t:$$dlatch t:$$adlatch; synth -top shore_ledger; check -assert; select -assert-none t:$$_DLATCH*; select -assert-max 34000 t:$$_*; select -assert-max 8999 t:*DFF*; select -assert-any t:*DFF*; select -clear; stat; write_json "$(OUT)/shore-ledger.json"' > "$(OUT)/synth.console"
 	sed -n '/^=== design hierarchy ===/,/^End of script/p' "$(OUT)/synth.log" | sed -n '/Number of cells:/,$p' | tail -n 20
-

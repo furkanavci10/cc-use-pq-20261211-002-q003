@@ -50,17 +50,39 @@ module shore_ledger (
     wire [3:0] active_mask;
     wire [15:0] session_id;
     wire [15:0] meter_id;
+    wire [15:0] session_meter_id;
     wire [23:0] session_cap;
     wire [1:0] rate_slot;
     wire [7:0] rate_revision;
     wire [15:0] price;
     wire partial;
+    // An open exchange that has not reached both endpoints keeps the bill
+    // marked incomplete; so does any metering dispute (partial).  Neither may
+    // be silently cancelled, but a completed exchange no longer blocks a
+    // zero-energy cancellation.
+    wire invoice_partial = partial || exchange_pending;
+    wire cancel_blocked = held || partial || exchange_pending || exchange_conflict;
     wire [31:0] opening_ordinal;
     wire [4:0] sample_status;
     wire [4:0] resync_status;
+    wire [4:0] swap_status;
     wire [23:0] sample_units;
     wire [7:0] sample_gap;
     wire sample_wrap;
+    wire [23:0] swap_units;
+    wire [7:0] swap_gap;
+    wire swap_wrap;
+    wire swap_credit;
+    wire exchange_complete;
+    wire exchange_pending;
+    wire exchange_used;
+    wire exchange_conflict;
+    wire swap_next_complete;
+    wire swap_next_pending;
+    wire swap_next_conflict;
+    wire [159:0] leg0_view;
+    wire [159:0] leg1_view;
+    wire [159:0] exchange_view;
     wire [23:0] last_count;
     wire [7:0] last_sequence;
     wire seeded;
@@ -113,20 +135,33 @@ module shore_ledger (
     wire rate_commit = fire && request_op == `OP_RATE_SET && decision == `ST_OK;
     wire open_session = fire && request_op == `OP_START && decision == `ST_OK;
     wire post_invoice = fire && closing;
+    // instrument_status gates session access; the meter layer then decides
+    // whether the named instrument belongs to either leg of this session.
     wire sample_capture = fire && well_formed && request_op == `OP_SAMPLE &&
                           instrument_status == `ST_OK;
     wire sample_commit = sample_capture && sample_status == `ST_OK;
     wire sample_fault = sample_capture &&
                         (sample_status == `ST_CONFLICT || sample_status == `ST_JUMP);
     wire resync_commit = fire && request_op == `OP_RESYNC && decision == `ST_OK;
+    wire swap_capture = fire && well_formed && request_op == `OP_SWAP &&
+                        instrument_status == `ST_OK;
+    wire swap_commit = swap_capture && swap_status == `ST_OK;
     wire handoff = invoice_valid && invoice_ready;
     wire note_event = fire && changes;
     wire clear_commit = fire && request_op == `OP_CLEAR && decision == `ST_OK;
     wire can_clear = !any_active && occupancy == 0;
-    wire [23:0] log_units = sample_commit ? sample_units : 24'b0;
-    wire [7:0] log_gap = sample_commit ? sample_gap : 8'b0;
-    wire log_wrap = sample_commit && sample_wrap;
-    wire log_cap = sample_commit && cap_report;
+    // Energy booked by this request.  A sample bills its frame delta; an
+    // accepted old final reading bills the remaining old-leg interval.  A
+    // rejected endpoint or a start reading bills nothing.
+    wire [23:0] billed_units = sample_commit ? sample_units :
+                               (swap_commit ? swap_units : 24'b0);
+    wire billed = sample_commit ||
+                  (swap_commit && swap_credit && swap_units != 0);
+    wire [23:0] log_units = billed ? billed_units : 24'b0;
+    wire [7:0] log_gap = sample_commit ? sample_gap :
+                         (swap_commit && swap_credit ? swap_gap : 8'b0);
+    wire log_wrap = sample_commit ? sample_wrap : (swap_commit && swap_wrap);
+    wire log_cap = billed && cap_report;
 
     wire [159:0] invoice_record;
     reg [159:0] session_view;
@@ -144,7 +179,7 @@ module shore_ledger (
         session_view[65:58] = rate_revision;
         session_view[81:66] = price;
         session_view[82] = active;
-        session_view[83] = partial;
+        session_view[83] = invoice_partial;
         session_view[87:84] = active_mask;
         session_view[119:88] = opening_ordinal;
         session_view[135:120] = policy_version;
@@ -274,7 +309,7 @@ module shore_ledger (
         .any_active(any_active),
         .active_mask(active_mask),
         .session_id(session_id),
-        .meter_id(meter_id),
+        .meter_id(session_meter_id),
         .session_cap(session_cap),
         .rate_slot(rate_slot),
         .rate_revision(rate_revision),
@@ -287,35 +322,56 @@ module shore_ledger (
         .clk(clk), .rst(rst),
         .bay(request_bay),
         .new_session(open_session),
+        .session_meter(request_data[47:32]),
+        .session_id(request_session),
         .closed(post_invoice),
         .observe(sample_capture),
-        .reanchor(resync_commit),
+        .resync(resync_commit),
+        .swap(swap_capture),
+        .swap_start_role(request_data[48]),
+        .raw_meter(request_data[47:32]),
         .raw_count(request_data[23:0]),
         .raw_sequence(request_data[31:24]),
         .max_step(max_step),
         .sample_status(sample_status),
         .resync_status(resync_status),
+        .swap_status(swap_status),
         .sample_units(sample_units),
         .sample_gap(sample_gap),
         .sample_wrap(sample_wrap),
+        .swap_units(swap_units),
+        .swap_gap(swap_gap),
+        .swap_wrap(swap_wrap),
+        .swap_credit(swap_credit),
         .last_count(last_count),
         .last_sequence(last_sequence),
         .seeded(seeded),
         .held(held),
+        .meter_id(meter_id),
+        .exchange_complete(exchange_complete),
+        .exchange_pending(exchange_pending),
+        .exchange_used(exchange_used),
+        .exchange_conflict(exchange_conflict),
+        .swap_next_complete(swap_next_complete),
+        .swap_next_pending(swap_next_pending),
+        .swap_next_conflict(swap_next_conflict),
         .good_samples(good_samples),
         .missing_samples(missing_samples),
         .wrap_count(wrap_count),
         .disruptions(disruptions),
         .recoveries(recoveries),
-        .last_fault(last_fault)
+        .last_fault(last_fault),
+        .leg0_view(leg0_view),
+        .leg1_view(leg1_view),
+        .exchange_view(exchange_view)
     );
 
     charge_book charges (
         .clk(clk), .rst(rst),
         .bay(request_bay),
         .opened(open_session),
-        .bill_sample(sample_commit),
-        .delta(sample_units),
+        .bill_sample(billed),
+        .delta(billed_units),
         .cap(session_cap),
         .price(price),
         .units(units),
@@ -351,7 +407,7 @@ module shore_ledger (
         .posted_units(units),
         .posted_amount(amount),
         .posted_cancelled(is_cancel),
-        .posted_partial(partial),
+        .posted_partial(invoice_partial),
         .handed(handoff),
         .handed_bay(invoice_data[17:16]),
         .handed_amount(invoice_data[147:100]),
@@ -420,7 +476,8 @@ module shore_ledger (
         .bay(request_bay), .session_id(session_id),
         .rate_slot(rate_slot), .rate_revision(rate_revision), .price(price),
         .session_cap(session_cap), .units(units), .amount(amount),
-        .is_cancel(is_cancel), .partial(partial), .cap_reached(cap_reached),
+        .is_cancel(is_cancel), .partial(invoice_partial),
+        .cap_reached(cap_reached),
         .arithmetic_limited(arithmetic_limited), .policy_version(policy_version),
         .invoice_record(invoice_record)
     );
@@ -442,6 +499,15 @@ module shore_ledger (
         .instrument_status(instrument_status),
         .sample_status(sample_status),
         .resync_status(resync_status),
+        .swap_status(swap_status),
+        .swap_units(swap_units),
+        .swap_gap(swap_gap),
+        .swap_wrap(swap_wrap),
+        .swap_credit(swap_credit),
+        .swap_start_role(request_data[48]),
+        .exchange_complete(swap_next_complete),
+        .exchange_pending(swap_next_pending),
+        .exchange_conflict(swap_next_conflict),
         .clear_status(clear_status),
         .event_read_status(event_read_status),
         .event_record(event_record),
@@ -453,14 +519,17 @@ module shore_ledger (
         .cap_report(cap_report),
         .seeded(seeded),
         .held(held),
-        .partial(partial),
-        .units(units),
+        .partial(invoice_partial),
+        .cancel_blocked(cancel_blocked),
         .invoice_record(invoice_record),
         .session_view(session_view),
         .meter_view(meter_view),
         .charge_view(charge_view),
         .totals_view(totals_view),
         .account_view(account_view),
+        .leg0_view(leg0_view),
+        .leg1_view(leg1_view),
+        .exchange_view(exchange_view),
         .decision(decision),
         .answer(answer),
         .changes(changes),

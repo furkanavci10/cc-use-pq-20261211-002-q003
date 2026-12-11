@@ -131,6 +131,30 @@ function [63:0] sample_payload;
     end
 endfunction
 
+function [63:0] swap_payload;
+    input start_role;
+    input [15:0] meter;
+    input [7:0] seq;
+    input [23:0] value;
+    begin
+        swap_payload = {15'b0, start_role, meter, seq, value};
+    end
+endfunction
+
+task exchange;
+    input [1:0] bay;
+    input [15:0] session;
+    input start_role;
+    input [15:0] meter;
+    input [7:0] seq;
+    input [23:0] raw;
+    input [4:0] status;
+    begin
+        transact(`OP_SWAP, bay, session,
+                 swap_payload(start_role, meter, seq, raw), status);
+    end
+endtask
+
 task add_rate;
     input [1:0] slot;
     input [7:0] expected_revision;

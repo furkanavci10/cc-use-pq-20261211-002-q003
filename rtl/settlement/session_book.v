@@ -76,13 +76,10 @@ module session_book (
             access_status = `ST_OK;
         end
 
-        if (access_status != `ST_OK) begin
-            instrument_status = access_status;
-        end else if (requested_meter != meter_id) begin
-            instrument_status = `ST_ID;
-        end else begin
-            instrument_status = `ST_OK;
-        end
+        // Session access is a contract question only.  Whether a frame's
+        // instrument identity is currently admissible is decided by the meter
+        // layer, which knows both the original and replacement legs.
+        instrument_status = access_status;
     end
 
     always @(posedge clk) begin
